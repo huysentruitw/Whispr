@@ -29,4 +29,10 @@ public sealed record SerializedEnvelope
     /// The deferred until date and time. If <see langword="null"/>, the message is not deferred and will be processed immediately.
     /// </summary>
     public required DateTimeOffset? DeferredUntil { get; init; }
+
+    /// <summary>
+    /// The session ID. If <see langword="null"/>, the message is not part of a session.
+    /// </summary>
+    /// <remarks>Optional, to not break existing transports and outboxes.</remarks>
+    public string? SessionId { get; init; }
 }

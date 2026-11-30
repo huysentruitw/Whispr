@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using RabbitMQ.Client.Exceptions;
 
 namespace Whispr.RabbitMq.Management;
 
@@ -55,7 +56,22 @@ internal sealed class TopologyManager(ConnectionProvider connectionProvider)
         _delayInfrastructureDeclared = false;
     }
 
-    public async ValueTask DeclareQueue(string queueName, string[] topicNames, CancellationToken cancellationToken = default)
+    public async ValueTask DeclareQueue(string queueName, string[] topicNames, bool requiresSession, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await DeclareQueueAndBindings(queueName, topicNames, requiresSession, cancellationToken);
+        }
+        catch (OperationInterruptedException ex) when (ex.ShutdownReason?.ReplyCode == Constants.PreconditionFailed)
+        {
+            throw new InvalidOperationException(
+                $"Queue '{queueName}' exists with other arguments, e.g. because it was declared {(requiresSession ? "without" : "with")} sessions, unlike its message handler. " +
+                "This can't be changed for an existing queue, so delete the queue or rename the message handler.",
+                ex);
+        }
+    }
+
+    private async Task DeclareQueueAndBindings(string queueName, string[] topicNames, bool requiresSession, CancellationToken cancellationToken)
     {
         var connection = await connectionProvider.GetConnection(cancellationToken);
         await using var channel = await connection.CreateChannelAsync(cancellationToken: cancellationToken);
@@ -70,19 +86,25 @@ internal sealed class TopologyManager(ConnectionProvider connectionProvider)
             cancellationToken: cancellationToken);
 
         // These arguments must not depend on options, as the broker refuses to redeclare a queue with other arguments
+        var arguments = new Dictionary<string, object?>
+        {
+            ["x-queue-type"] = "quorum",
+            // The transport dead-letters failed messages itself. This only catches messages that exceed the
+            // delivery limit of the broker, e.g. because the consumer keeps crashing while handling them.
+            ["x-dead-letter-exchange"] = string.Empty,
+            ["x-dead-letter-routing-key"] = deadLetterQueueName,
+        };
+
+        // One instance at a time consumes the queue, as the messages of a session are kept in order per instance
+        if (requiresSession)
+            arguments["x-single-active-consumer"] = true;
+
         await channel.QueueDeclareAsync(
             queueName,
             durable: true,
             exclusive: false,
             autoDelete: false,
-            arguments: new Dictionary<string, object?>
-            {
-                ["x-queue-type"] = "quorum",
-                // The transport dead-letters failed messages itself. This only catches messages that exceed the
-                // delivery limit of the broker, e.g. because the consumer keeps crashing while handling them.
-                ["x-dead-letter-exchange"] = string.Empty,
-                ["x-dead-letter-routing-key"] = deadLetterQueueName,
-            },
+            arguments,
             cancellationToken: cancellationToken);
 
         foreach (var topicName in topicNames)

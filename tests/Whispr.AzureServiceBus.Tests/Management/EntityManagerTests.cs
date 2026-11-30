@@ -12,9 +12,7 @@ public sealed class EntityManagerTests
     {
         // Arrange
         var administrationClient = new Mock<ServiceBusAdministrationClient>();
-        administrationClient
-            .Setup(x => x.QueueExistsAsync("queue", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(Response.FromValue(false, Mock.Of<Response>()));
+        SetupQueueNotFound(administrationClient, "queue");
 
         CreateQueueOptions? createOptions = null;
         administrationClient
@@ -32,7 +30,7 @@ public sealed class EntityManagerTests
         var entityManager = new EntityManager(administrationClient.Object, queueCreationOptions, new TopicCreationOptions());
 
         // Act
-        await entityManager.CreateQueueIfNotExists("queue", TestContext.Current.CancellationToken);
+        await entityManager.CreateQueueIfNotExists("queue", requiresSession: false, TestContext.Current.CancellationToken);
 
         // Assert
         Assert.NotNull(createOptions);
@@ -40,6 +38,127 @@ public sealed class EntityManagerTests
         Assert.Equal(TimeSpan.FromMinutes(30), createOptions.DefaultMessageTimeToLive);
         Assert.Equal(TimeSpan.FromMinutes(1), createOptions.LockDuration);
         Assert.Equal(3, createOptions.MaxDeliveryCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Given_QueueDoesNotExist_When_CreateQueueIfNotExists_Then_CreatesQueueWithRequiresSession(bool requiresSession)
+    {
+        // Arrange
+        var administrationClient = new Mock<ServiceBusAdministrationClient>();
+        SetupQueueNotFound(administrationClient, "queue");
+
+        CreateQueueOptions? createOptions = null;
+        administrationClient
+            .Setup(x => x.CreateQueueAsync(It.IsAny<CreateQueueOptions>(), It.IsAny<CancellationToken>()))
+            .Callback<CreateQueueOptions, CancellationToken>((options, _) => createOptions = options)
+            .ReturnsAsync(CreateQueueResponse("queue", requiresSession));
+
+        var entityManager = new EntityManager(administrationClient.Object, new QueueCreationOptions(), new TopicCreationOptions());
+
+        // Act
+        await entityManager.CreateQueueIfNotExists("queue", requiresSession, TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.NotNull(createOptions);
+        Assert.Equal(requiresSession, createOptions.RequiresSession);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Given_QueueExistsWithSameRequiresSession_When_CreateQueueIfNotExists_Then_DoesNotCreateQueue(bool requiresSession)
+    {
+        // Arrange
+        var administrationClient = new Mock<ServiceBusAdministrationClient>();
+        administrationClient
+            .Setup(x => x.GetQueueAsync("queue", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(CreateQueueResponse("queue", requiresSession));
+
+        var entityManager = new EntityManager(administrationClient.Object, new QueueCreationOptions(), new TopicCreationOptions());
+
+        // Act
+        await entityManager.CreateQueueIfNotExists("queue", requiresSession, TestContext.Current.CancellationToken);
+
+        // Assert
+        administrationClient.Verify(
+            x => x.CreateQueueAsync(It.IsAny<CreateQueueOptions>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Given_QueueExistsWithOtherRequiresSession_When_CreateQueueIfNotExists_Then_ThrowsInvalidOperationException(bool existingRequiresSession, bool requiresSession)
+    {
+        // Arrange
+        var administrationClient = new Mock<ServiceBusAdministrationClient>();
+        administrationClient
+            .Setup(x => x.GetQueueAsync("queue", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(CreateQueueResponse("queue", existingRequiresSession));
+
+        var entityManager = new EntityManager(administrationClient.Object, new QueueCreationOptions(), new TopicCreationOptions());
+
+        // Act & Assert
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            async () => await entityManager.CreateQueueIfNotExists("queue", requiresSession, TestContext.Current.CancellationToken));
+
+        Assert.Contains("queue", exception.Message);
+        administrationClient.Verify(
+            x => x.CreateQueueAsync(It.IsAny<CreateQueueOptions>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task Given_GetQueueFailsOtherwiseThanNotFound_When_CreateQueueIfNotExists_Then_PropagatesException()
+    {
+        // Arrange
+        var administrationClient = new Mock<ServiceBusAdministrationClient>();
+        administrationClient
+            .Setup(x => x.GetQueueAsync("queue", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new ServiceBusException("unauthorized", ServiceBusFailureReason.ServiceCommunicationProblem));
+
+        var entityManager = new EntityManager(administrationClient.Object, new QueueCreationOptions(), new TopicCreationOptions());
+
+        // Act & Assert
+        await Assert.ThrowsAsync<ServiceBusException>(
+            async () => await entityManager.CreateQueueIfNotExists("queue", requiresSession: true, TestContext.Current.CancellationToken));
+
+        administrationClient.Verify(
+            x => x.CreateQueueAsync(It.IsAny<CreateQueueOptions>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Theory]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    public async Task Given_QueueCreatedByOtherInstanceMeanwhile_When_CreateQueueIfNotExists_Then_VerifiesRequiresSessionOfExistingQueue(bool requiresSession, bool existingRequiresSession, bool expectedToThrow)
+    {
+        // Arrange
+        var administrationClient = new Mock<ServiceBusAdministrationClient>();
+        administrationClient
+            .SetupSequence(x => x.GetQueueAsync("queue", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new ServiceBusException("not found", ServiceBusFailureReason.MessagingEntityNotFound))
+            .ReturnsAsync(CreateQueueResponse("queue", existingRequiresSession));
+        administrationClient
+            .Setup(x => x.CreateQueueAsync(It.IsAny<CreateQueueOptions>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new ServiceBusException("exists", ServiceBusFailureReason.MessagingEntityAlreadyExists));
+
+        var entityManager = new EntityManager(administrationClient.Object, new QueueCreationOptions(), new TopicCreationOptions());
+
+        // Act
+        var act = async () => await entityManager.CreateQueueIfNotExists("queue", requiresSession, TestContext.Current.CancellationToken);
+
+        // Assert
+        if (expectedToThrow)
+            await Assert.ThrowsAsync<InvalidOperationException>(act);
+        else
+            await act();
+
+        administrationClient.Verify(x => x.GetQueueAsync("queue", It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
     [Fact]
@@ -74,11 +193,17 @@ public sealed class EntityManagerTests
     }
 
     // The model factory validates its arguments, so valid values are required even though they're not asserted
-    private static Response<QueueProperties> CreateQueueResponse(string queueName)
+    private static void SetupQueueNotFound(Mock<ServiceBusAdministrationClient> administrationClient, string queueName)
+        => administrationClient
+            .Setup(x => x.GetQueueAsync(queueName, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new ServiceBusException("not found", ServiceBusFailureReason.MessagingEntityNotFound));
+
+    private static Response<QueueProperties> CreateQueueResponse(string queueName, bool requiresSession = false)
         => Response.FromValue(
             ServiceBusModelFactory.QueueProperties(
                 queueName,
                 lockDuration: TimeSpan.FromMinutes(1),
+                requiresSession: requiresSession,
                 defaultMessageTimeToLive: TimeSpan.FromHours(1),
                 autoDeleteOnIdle: TimeSpan.FromHours(1),
                 duplicateDetectionHistoryTimeWindow: TimeSpan.FromMinutes(1),

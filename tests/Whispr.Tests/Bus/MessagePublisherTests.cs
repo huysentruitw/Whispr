@@ -164,6 +164,130 @@ public sealed class MessagePublisherTests
         Assert.Equal("Derived content", messageElement.GetProperty("extra").GetString());
     }
 
+    [Fact]
+    public async Task Given_InSession_When_Publish_Then_SessionIdReachesSerializedEnvelopeAndBody()
+    {
+        // Arrange
+        var testHarness = TestHarness.Create([]);
+        var sentEnvelope = testHarness.CaptureSentEnvelope();
+
+        // Act
+        await testHarness.Publisher.Publish(new TestMessage("Test content"), options => options.InSession("session-1"), CancellationToken.None);
+
+        // Assert
+        Assert.NotNull(sentEnvelope.Value);
+        Assert.Equal("session-1", sentEnvelope.Value.SessionId);
+        var envelope = JsonSerializer.Deserialize<Envelope<TestMessage>>(sentEnvelope.Value.Body);
+        Assert.NotNull(envelope);
+        Assert.Equal("session-1", envelope.SessionId);
+    }
+
+    [Fact]
+    public async Task Given_InSession_When_Publish_Then_PublishFilterSeesSessionId()
+    {
+        // Arrange
+        string? filteredSessionId = null;
+        var testHarness = TestHarness.Create([new TestPublishFilter(envelope => filteredSessionId = ((Envelope<TestMessage>)envelope).SessionId)]);
+
+        // Act
+        await testHarness.Publisher.Publish(new TestMessage("Test content"), options => options.InSession("session-1"), CancellationToken.None);
+
+        // Assert
+        Assert.Equal("session-1", filteredSessionId);
+    }
+
+    [Fact]
+    public async Task Given_NoSession_When_Publish_Then_SessionIdIsNull()
+    {
+        // Arrange
+        var testHarness = TestHarness.Create([]);
+        var sentEnvelope = testHarness.CaptureSentEnvelope();
+
+        // Act
+        await testHarness.Publisher.Publish(new TestMessage("Test content"), null, CancellationToken.None);
+
+        // Assert
+        Assert.NotNull(sentEnvelope.Value);
+        Assert.Null(sentEnvelope.Value.SessionId);
+        var envelope = JsonSerializer.Deserialize<Envelope<TestMessage>>(sentEnvelope.Value.Body);
+        Assert.NotNull(envelope);
+        Assert.Null(envelope.SessionId);
+    }
+
+    [Fact]
+    public async Task Given_InSessionAndOutbox_When_Publish_Then_AddsEnvelopeWithSessionIdToOutbox()
+    {
+        // Arrange
+        var testHarness = TestHarness.CreateWithOutbox();
+
+        // Act
+        await testHarness.Publisher.Publish(new TestMessage("Test content"), options => options.InSession("session-1"), CancellationToken.None);
+
+        // Assert
+        testHarness.Outbox!.Verify(
+            x => x.Add(
+                It.IsAny<string>(),
+                It.Is<SerializedEnvelope>(env => env.SessionId == "session-1"),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    [InlineData("\t")]
+    public async Task Given_BlankSessionId_When_Publish_Then_ThrowsArgumentException(string sessionId)
+    {
+        // Arrange
+        var testHarness = TestHarness.Create([]);
+
+        // Act & Assert
+        await Assert.ThrowsAnyAsync<ArgumentException>(
+            async () => await testHarness.Publisher.Publish(new TestMessage("Test content"), options => options.InSession(sessionId), CancellationToken.None));
+
+        testHarness.VerifyTransportNotUsed();
+    }
+
+    [Fact]
+    public void Given_NullSessionId_When_InSession_Then_ThrowsArgumentNullException()
+    {
+        // Arrange
+        var options = new PublishOptions();
+
+        // Act & Assert
+        Assert.Throws<ArgumentNullException>(() => options.InSession(null!));
+    }
+
+    [Fact]
+    public async Task Given_TooLongSessionId_When_Publish_Then_ThrowsArgumentException()
+    {
+        // Arrange
+        var testHarness = TestHarness.Create([]);
+        var sessionId = new string('a', PublishOptions.MaxSessionIdLength + 1);
+
+        // Act & Assert
+        await Assert.ThrowsAsync<ArgumentException>(
+            async () => await testHarness.Publisher.Publish(new TestMessage("Test content"), options => options.InSession(sessionId), CancellationToken.None));
+
+        testHarness.VerifyTransportNotUsed();
+    }
+
+    [Fact]
+    public async Task Given_SessionIdOfMaxLength_When_Publish_Then_SendsWithSessionId()
+    {
+        // Arrange
+        var testHarness = TestHarness.Create([]);
+        var sentEnvelope = testHarness.CaptureSentEnvelope();
+        var sessionId = new string('a', PublishOptions.MaxSessionIdLength);
+
+        // Act
+        await testHarness.Publisher.Publish(new TestMessage("Test content"), options => options.InSession(sessionId), CancellationToken.None);
+
+        // Assert
+        Assert.NotNull(sentEnvelope.Value);
+        Assert.Equal(sessionId, sentEnvelope.Value.SessionId);
+    }
+
     private sealed class TestHarness
     {
         public static TestHarness Create(IEnumerable<IPublishFilter> filters, JsonSerializerOptions? jsonSerializerOptions = null)

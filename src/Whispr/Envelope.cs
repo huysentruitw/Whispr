@@ -47,4 +47,10 @@ public sealed record Envelope<TMessage>
     /// The deferred until date and time. If <see langword="null"/>, the message is not deferred and will be processed immediately.
     /// </summary>
     public required DateTimeOffset? DeferredUntil { get; init; }
+
+    /// <summary>
+    /// The session ID. If <see langword="null"/>, the message is not part of a session.
+    /// </summary>
+    /// <remarks>Optional, to not break existing messages in transit. Otherwise, deserialization would fail.</remarks>
+    public string? SessionId { get; init; }
 }

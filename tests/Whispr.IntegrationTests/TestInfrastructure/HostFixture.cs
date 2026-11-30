@@ -30,6 +30,7 @@ public sealed class HostFixture : IAsyncLifetime, IServiceProvider
                             {
                                 options.ConnectionString = RabbitMqFixture.ConnectionString;
                                 options.QueueConcurrencyLimit = Environment.ProcessorCount;
+                                options.SessionConcurrencyLimit = Math.Max(Environment.ProcessorCount, 4);
                                 options.RetryBackoffBase = TimeSpan.FromMilliseconds(100);
                                 options.RetryBackoffMax = TimeSpan.FromSeconds(1);
                             });
@@ -42,6 +43,7 @@ public sealed class HostFixture : IAsyncLifetime, IServiceProvider
                                 options.ConnectionString = configuration.GetValue<string>("AzureServiceBus:ConnectionString");
                                 options.HostName = configuration.GetValue<string>("AzureServiceBus:HostName");
                                 options.QueueConcurrencyLimit = Environment.ProcessorCount;
+                                options.SessionConcurrencyLimit = Math.Max(Environment.ProcessorCount, 4);
                                 options.RetryBackoffBase = TimeSpan.FromMilliseconds(100);
                                 options.RetryBackoffMax = TimeSpan.FromSeconds(1);
                             });

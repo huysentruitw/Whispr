@@ -41,4 +41,47 @@ public sealed class WhisprBuilderTests
         Assert.Equal(JsonNamingPolicy.CamelCase, busAOptions.PropertyNamingPolicy);
         Assert.Null(busBOptions.PropertyNamingPolicy);
     }
+
+    [Fact]
+    public void Given_HandlerMarkedWithRequiresSession_When_AddMessageHandlersFromAssembly_Then_DescriptorRequiresSession()
+    {
+        // Arrange
+        var builder = new WhisprBuilder(new ServiceCollection(), "BusName");
+
+        // Act
+        builder.AddMessageHandlersFromAssembly(typeof(WhisprBuilderTests).Assembly);
+
+        // Assert
+        var descriptor = Assert.Single(builder.MessageHandlerDescriptors, x => x.HandlerType == typeof(SessionHandler));
+        Assert.True(descriptor.RequiresSession);
+    }
+
+    [Fact]
+    public void Given_HandlerWithoutRequiresSession_When_AddMessageHandlersFromAssembly_Then_DescriptorDoesNotRequireSession()
+    {
+        // Arrange
+        var builder = new WhisprBuilder(new ServiceCollection(), "BusName");
+
+        // Act
+        builder.AddMessageHandlersFromAssembly(typeof(WhisprBuilderTests).Assembly);
+
+        // Assert
+        var descriptor = Assert.Single(builder.MessageHandlerDescriptors, x => x.HandlerType == typeof(PlainHandler));
+        Assert.False(descriptor.RequiresSession);
+    }
+
+    [RequiresSession]
+    private sealed class SessionHandler : IMessageHandler<SessionMessage>
+    {
+        public ValueTask Handle(Envelope<SessionMessage> envelope, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    }
+
+    private sealed class PlainHandler : IMessageHandler<PlainMessage>
+    {
+        public ValueTask Handle(Envelope<PlainMessage> envelope, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    }
+
+    private sealed record SessionMessage(string Text);
+
+    private sealed record PlainMessage(string Text);
 }

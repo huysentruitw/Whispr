@@ -18,4 +18,9 @@ public sealed record MessageHandlerDescriptor
     /// The message types supported by the handler.
     /// </summary>
     public required Type[] MessageTypes { get; init; }
+
+    /// <summary>
+    /// Whether the handler is marked with <see cref="RequiresSessionAttribute"/>.
+    /// </summary>
+    public bool RequiresSession { get; init; }
 }

@@ -45,6 +45,12 @@ public sealed record OutboxMessage
     public required DateTimeOffset? DeferredUntil { get; init; }
 
     /// <summary>
+    /// The session ID. If <see langword="null"/>, the message is not part of a session.
+    /// </summary>
+    /// <remarks>Only stored when sessions are enabled with <see cref="ModelBuilderExtensions.AddOutboxMessageEntity"/>.</remarks>
+    public string? SessionId { get; init; }
+
+    /// <summary>
     /// The destination topic name.
     /// </summary>
     public required string DestinationTopicName { get; init; }
@@ -81,7 +87,7 @@ public sealed record OutboxMessage
     public string? LastError { get; set; }
 }
 
-internal sealed class OutboxMessageEntityTypeConfiguration(SqlDialect sqlDialect) : IEntityTypeConfiguration<OutboxMessage>
+internal sealed class OutboxMessageEntityTypeConfiguration(SqlDialect sqlDialect, bool enableSessions) : IEntityTypeConfiguration<OutboxMessage>
 {
     public void Configure(EntityTypeBuilder<OutboxMessage> builder)
     {
@@ -108,6 +114,12 @@ internal sealed class OutboxMessageEntityTypeConfiguration(SqlDialect sqlDialect
             .HasMaxLength(60); // W3C trace parent ID is 55 characters long
 
         builder.Property(x => x.DeferredUntil);
+
+        // Opt-in, so an outbox without sessions needs no migration
+        if (enableSessions)
+            builder.Property(x => x.SessionId).HasMaxLength(PublishOptions.MaxSessionIdLength);
+        else
+            builder.Ignore(x => x.SessionId);
 
         builder.Property(x => x.DestinationTopicName)
             .IsRequired()

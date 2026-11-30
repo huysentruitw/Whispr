@@ -29,4 +29,9 @@ public static class TagNames
     /// The name of the queue.
     /// </summary>
     public const string QueueName = "queue.name";
+
+    /// <summary>
+    /// The ID of the session.
+    /// </summary>
+    public const string SessionId = "session.id";
 }

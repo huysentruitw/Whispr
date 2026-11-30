@@ -129,4 +129,40 @@ public sealed class RabbitMqTransportTests
         // Assert
         Assert.Null(value);
     }
+
+    [Fact]
+    public void Given_EnvelopeWithSessionId_When_CreateBasicProperties_Then_AddsSessionIdHeader()
+    {
+        // Arrange
+        var envelope = CreateEnvelope() with { SessionId = "session-1" };
+
+        // Act
+        var properties = RabbitMqTransport.CreateBasicProperties(envelope);
+
+        // Assert
+        Assert.NotNull(properties.Headers);
+        Assert.Equal("session-1", RabbitMqTransport.GetStringHeader(properties.Headers, "SessionId"));
+    }
+
+    [Fact]
+    public void Given_EnvelopeWithoutSessionId_When_CreateBasicProperties_Then_OmitsSessionIdHeader()
+    {
+        // Act
+        var properties = RabbitMqTransport.CreateBasicProperties(CreateEnvelope());
+
+        // Assert
+        Assert.NotNull(properties.Headers);
+        Assert.False(properties.Headers.ContainsKey("SessionId"));
+        Assert.Equal("Test.Message", RabbitMqTransport.GetStringHeader(properties.Headers, "MessageType"));
+    }
+
+    private static SerializedEnvelope CreateEnvelope()
+        => new()
+        {
+            Body = "{}",
+            MessageType = "Test.Message",
+            MessageId = "message-1",
+            CorrelationId = "correlation-1",
+            DeferredUntil = null,
+        };
 }

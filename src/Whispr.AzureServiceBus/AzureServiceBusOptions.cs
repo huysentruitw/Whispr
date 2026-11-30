@@ -29,6 +29,22 @@ public sealed record AzureServiceBusOptions
     public int QueueConcurrencyLimit { get; set; } = 1;
 
     /// <summary>
+    /// The maximum number of sessions allowed to be handled concurrently from the same queue, for message handlers
+    /// that require sessions. When not set, <see cref="QueueConcurrencyLimit"/> is used.
+    /// </summary>
+    /// <remarks>The messages of one session are always handled one at a time.</remarks>
+    public int? SessionConcurrencyLimit { get; set; }
+
+    /// <summary>
+    /// The time to wait for the next message of a session, before the session is released to make room for another one.
+    /// </summary>
+    /// <remarks>
+    /// While waiting, the session occupies one of the <see cref="SessionConcurrencyLimit"/> slots, so keep this short
+    /// when there are many sessions with only a few messages each.
+    /// </remarks>
+    public TimeSpan SessionIdleTimeout { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
     /// The delay before a failed message is made available for reprocessing, after its first delivery.
     /// The delay doubles with each delivery. Defaults to <see cref="TimeSpan.Zero"/>, which retries immediately.
     /// </summary>

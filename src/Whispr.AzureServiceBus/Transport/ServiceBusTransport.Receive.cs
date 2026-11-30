@@ -1,4 +1,6 @@
-﻿using System.Text;
+﻿using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Text;
 using Microsoft.Extensions.Logging;
 
 namespace Whispr.AzureServiceBus.Transport;
@@ -6,19 +8,18 @@ namespace Whispr.AzureServiceBus.Transport;
 /// <inheritdoc />
 internal sealed partial class ServiceBusTransport
 {
+    // Well within the lock renewal duration of 5 minutes, after which a session that is still held loses its lock
+    private static readonly TimeSpan MaxSessionHoldDuration = TimeSpan.FromMinutes(1);
+
+    private readonly ConcurrentDictionary<(string QueueName, string SessionId), long> _sessionStartTimestamps = new();
+
     public async ValueTask StartListener(
         string queueName,
         string[] topicNames,
         Func<SerializedEnvelope, CancellationToken, ValueTask> messageCallback,
         CancellationToken cancellationToken = default)
     {
-        var subscriptionName = subscriptionNamingConvention.Format(queueName);
-        await entityManager.CreateQueueIfNotExists(queueName, cancellationToken);
-        foreach (var topicName in topicNames)
-        {
-            await entityManager.CreateTopicIfNotExists(topicName, cancellationToken);
-            await entityManager.CreateSubscriptionIfNotExists(subscriptionName, topicName, queueName, cancellationToken);
-        }
+        await CreateEntities(queueName, topicNames, requiresSession: false, cancellationToken);
 
         var processor = processorFactory.GetOrCreateProcessor(queueName, options.QueueConcurrencyLimit);
 
@@ -26,6 +27,64 @@ internal sealed partial class ServiceBusTransport
         processor.ProcessErrorAsync += ProcessError;
 
         await processor.StartProcessingAsync(cancellationToken);
+    }
+
+    public async ValueTask StartSessionListener(
+        string queueName,
+        string[] topicNames,
+        Func<SerializedEnvelope, CancellationToken, ValueTask> messageCallback,
+        CancellationToken cancellationToken = default)
+    {
+        await CreateEntities(queueName, topicNames, requiresSession: true, cancellationToken);
+
+        var processor = processorFactory.GetOrCreateSessionProcessor(
+            queueName,
+            options.SessionConcurrencyLimit ?? options.QueueConcurrencyLimit,
+            options.SessionIdleTimeout);
+
+        processor.SessionInitializingAsync += SessionInitializing;
+        processor.SessionClosingAsync += SessionClosing;
+        processor.ProcessMessageAsync += args => ProcessSessionMessage(args, messageCallback);
+        processor.ProcessErrorAsync += ProcessError;
+
+        await processor.StartProcessingAsync(cancellationToken);
+    }
+
+    private async Task CreateEntities(string queueName, string[] topicNames, bool requiresSession, CancellationToken cancellationToken)
+    {
+        var subscriptionName = subscriptionNamingConvention.Format(queueName);
+        await entityManager.CreateQueueIfNotExists(queueName, requiresSession, cancellationToken);
+        foreach (var topicName in topicNames)
+        {
+            await entityManager.CreateTopicIfNotExists(topicName, cancellationToken);
+            await entityManager.CreateSubscriptionIfNotExists(subscriptionName, topicName, queueName, cancellationToken);
+        }
+    }
+
+    private Task SessionInitializing(ProcessSessionEventArgs args)
+    {
+        _sessionStartTimestamps[(args.EntityPath, args.SessionId)] = Stopwatch.GetTimestamp();
+        return Task.CompletedTask;
+    }
+
+    private Task SessionClosing(ProcessSessionEventArgs args)
+    {
+        _sessionStartTimestamps.TryRemove((args.EntityPath, args.SessionId), out _);
+        return Task.CompletedTask;
+    }
+
+    private async Task ProcessSessionMessage(
+        ProcessSessionMessageEventArgs args,
+        Func<SerializedEnvelope, CancellationToken, ValueTask> messageCallback)
+    {
+        await ProcessMessage(ReceivedMessage.From(args), messageCallback);
+
+        // A busy session is released in time, so it is picked up again with a fresh lock and gives way to other sessions
+        if (_sessionStartTimestamps.TryGetValue((args.EntityPath, args.SessionId), out var startTimestamp)
+            && IsSessionHeldTooLong(Stopwatch.GetElapsedTime(startTimestamp)))
+        {
+            args.ReleaseSession();
+        }
     }
 
     private async Task ProcessMessage(
@@ -47,17 +106,24 @@ internal sealed partial class ServiceBusTransport
             return;
         }
 
+        await ProcessMessage(ReceivedMessage.From(args), messageCallback);
+    }
+
+    internal async Task ProcessMessage(
+        ReceivedMessage args,
+        Func<SerializedEnvelope, CancellationToken, ValueTask> messageCallback)
+    {
         var messageType = args.Message.ApplicationProperties.TryGetValue(MessageTypePropertyName, out var messageTypeProperty)
             ? messageTypeProperty?.ToString()
             : null;
 
         if (messageType is null)
         {
-            await args.DeadLetterMessageAsync(
+            await args.DeadLetter(
                 args.Message,
-                deadLetterReason: "Missing message type",
-                deadLetterErrorDescription: "The message type is missing from the application properties.",
-                cancellationToken: CancellationToken.None);
+                "Missing message type",
+                "The message type is missing from the application properties.",
+                CancellationToken.None);
 
             return;
         }
@@ -71,6 +137,7 @@ internal sealed partial class ServiceBusTransport
             MessageId = args.Message.MessageId,
             CorrelationId = args.Message.CorrelationId,
             DeferredUntil = args.Message.ScheduledEnqueueTime != default ? args.Message.ScheduledEnqueueTime : null,
+            SessionId = args.Message.SessionId,
         };
 
         try
@@ -84,15 +151,11 @@ internal sealed partial class ServiceBusTransport
                 ex,
                 "Dead-lettering message with ID {MessageId} from queue {QueueName}: unsupported message type {MessageType}",
                 args.Message.MessageId,
-                args.EntityPath,
+                args.QueueName,
                 messageType);
 
             // Retrying won't help, so dead-letter immediately instead of exhausting the max delivery count.
-            await args.DeadLetterMessageAsync(
-                args.Message,
-                deadLetterReason: "Unsupported message type",
-                deadLetterErrorDescription: ex.Message,
-                cancellationToken: CancellationToken.None);
+            await args.DeadLetter(args.Message, "Unsupported message type", ex.Message, CancellationToken.None);
 
             return;
         }
@@ -102,15 +165,11 @@ internal sealed partial class ServiceBusTransport
                 ex,
                 "Dead-lettering message with ID {MessageId} from queue {QueueName}: failed to deserialize message type {MessageType}",
                 args.Message.MessageId,
-                args.EntityPath,
+                args.QueueName,
                 messageType);
 
             // The body won't change between deliveries, so retrying won't help either.
-            await args.DeadLetterMessageAsync(
-                args.Message,
-                deadLetterReason: "Deserialization failed",
-                deadLetterErrorDescription: ex.InnerException?.Message ?? ex.Message,
-                cancellationToken: CancellationToken.None);
+            await args.DeadLetter(args.Message, "Deserialization failed", ex.InnerException?.Message ?? ex.Message, CancellationToken.None);
 
             return;
         }
@@ -131,13 +190,13 @@ internal sealed partial class ServiceBusTransport
             await DelayRetry(retryDelay, args.CancellationToken);
 
             var exceptionDetails = GetExceptionDetails(ex);
-            await args.AbandonMessageAsync(args.Message, exceptionDetails, CancellationToken.None);
+            await args.Abandon(args.Message, exceptionDetails, CancellationToken.None);
 
             return;
         }
 
         // Settle without cancellation, so a successfully handled message isn't reprocessed when the processor is stopping
-        await args.CompleteMessageAsync(args.Message, CancellationToken.None);
+        await args.Complete(args.Message, CancellationToken.None);
     }
 
     private static async Task AbandonQuietly(ProcessMessageEventArgs args)
@@ -158,6 +217,9 @@ internal sealed partial class ServiceBusTransport
         var clockSkewTolerance = TimeSpan.FromSeconds(5);
         return lockedUntil + clockSkewTolerance < now;
     }
+
+    internal static bool IsSessionHeldTooLong(TimeSpan holdDuration)
+        => holdDuration > MaxSessionHoldDuration;
 
     internal static TimeSpan GetRetryDelay(int deliveryCount, TimeSpan retryBackoffBase, TimeSpan retryBackoffMax)
     {
@@ -210,7 +272,13 @@ internal sealed partial class ServiceBusTransport
 
     private Task ProcessError(ProcessErrorEventArgs args)
     {
-        logger.LogError(
+        // A session that lost its lock is picked up again, by this or another instance
+        var logLevel = args.Exception is ServiceBusException { Reason: ServiceBusFailureReason.SessionLockLost }
+            ? LogLevel.Warning
+            : LogLevel.Error;
+
+        logger.Log(
+            logLevel,
             args.Exception,
             "Error processing message from queue {QueueName}: {ErrorMessage}",
             args.EntityPath,

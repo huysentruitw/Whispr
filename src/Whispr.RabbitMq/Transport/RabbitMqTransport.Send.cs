@@ -59,12 +59,15 @@ internal sealed partial class RabbitMqTransport
             cancellationToken);
     }
 
-    private static BasicProperties CreateBasicProperties(SerializedEnvelope envelope)
+    internal static BasicProperties CreateBasicProperties(SerializedEnvelope envelope)
     {
         var headers = new Dictionary<string, object?> { [MessageTypeHeaderName] = envelope.MessageType };
 
         if (envelope.DeferredUntil.HasValue)
             headers[DeferredUntilHeaderName] = envelope.DeferredUntil.Value.ToString("O", CultureInfo.InvariantCulture);
+
+        if (envelope.SessionId is not null)
+            headers[SessionIdHeaderName] = envelope.SessionId;
 
         return new BasicProperties
         {

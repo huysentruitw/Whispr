@@ -79,6 +79,78 @@ public sealed class MessageBusLifecycleManagerTests
     }
 
     [Fact]
+    public async Task Given_SessionHandlerDescriptor_When_Start_Then_StartsSessionListener()
+    {
+        // Arrange
+        var descriptors = new[]
+        {
+            new MessageHandlerDescriptor { HandlerType = typeof(HandlerOne), MessageTypes = [ typeof(MessageOne) ], RequiresSession = true },
+        };
+        var testHarness = TestHarness.Create(descriptors);
+
+        // Act
+        await testHarness.LifecycleManager.StartAsync(TestContext.Current.CancellationToken);
+
+        // Assert
+        testHarness.Transport.Verify(
+            x => x.StartSessionListener("queue-HandlerOne", new[] { "topic-MessageOne" }, It.IsAny<Func<SerializedEnvelope, CancellationToken, ValueTask>>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        testHarness.Transport.Verify(
+            x => x.StartListener(It.IsAny<string>(), It.IsAny<string[]>(), It.IsAny<Func<SerializedEnvelope, CancellationToken, ValueTask>>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task Given_PlainHandlerDescriptor_When_Start_Then_StartsListenerWithoutSessions()
+    {
+        // Arrange
+        var descriptors = new[]
+        {
+            new MessageHandlerDescriptor { HandlerType = typeof(HandlerOne), MessageTypes = [ typeof(MessageOne) ] },
+        };
+        var testHarness = TestHarness.Create(descriptors);
+
+        // Act
+        await testHarness.LifecycleManager.StartAsync(TestContext.Current.CancellationToken);
+
+        // Assert
+        testHarness.Transport.Verify(
+            x => x.StartListener("queue-HandlerOne", new[] { "topic-MessageOne" }, It.IsAny<Func<SerializedEnvelope, CancellationToken, ValueTask>>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        testHarness.Transport.Verify(
+            x => x.StartSessionListener(It.IsAny<string>(), It.IsAny<string[]>(), It.IsAny<Func<SerializedEnvelope, CancellationToken, ValueTask>>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task Given_SessionHandlerDescriptor_When_MessageReceived_Then_ThrowsUnsupportedMessageTypeExceptionForOtherMessageType()
+    {
+        // Arrange
+        var descriptors = new[]
+        {
+            new MessageHandlerDescriptor { HandlerType = typeof(HandlerOne), MessageTypes = [ typeof(MessageOne) ], RequiresSession = true },
+        };
+        var testHarness = TestHarness.Create(descriptors);
+
+        Func<SerializedEnvelope, CancellationToken, ValueTask>? messageCallback = null;
+        testHarness.Transport
+            .Setup(x => x.StartSessionListener(It.IsAny<string>(), It.IsAny<string[]>(), It.IsAny<Func<SerializedEnvelope, CancellationToken, ValueTask>>(), It.IsAny<CancellationToken>()))
+            .Callback<string, string[], Func<SerializedEnvelope, CancellationToken, ValueTask>, CancellationToken>((_, _, callback, _) => messageCallback = callback)
+            .Returns(ValueTask.CompletedTask);
+
+        await testHarness.LifecycleManager.StartAsync(TestContext.Current.CancellationToken);
+        Assert.NotNull(messageCallback);
+
+        var serializedEnvelope = SerializedEnvelopeFactory.Create(new MessageTwo("Test content")) with { SessionId = "session-1" };
+
+        // Act & Assert
+        await Assert.ThrowsAsync<UnsupportedMessageTypeException>(
+            async () => await messageCallback(serializedEnvelope, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
     public async Task When_Stop_Then_StopsListeners()
     {
         // Arrange

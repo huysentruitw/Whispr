@@ -42,11 +42,26 @@ internal sealed class MessageBusLifecycleManager(
             {
                 var queueName = queueNamingConvention.Format(descriptor.HandlerType);
                 var topicNames = descriptor.MessageTypes.Select(topicNamingConvention.Format).ToArray();
-                logger.LogInformation("Starting listener for bus: {BusName}, queue: {QueueName} and topics: {TopicNames}", busName, queueName, topicNames);
-                return transport.StartListener(queueName, topicNames, (se, ct) => MessageCallback(descriptor, queueName, se, ct), cancellationToken).AsTask();
+                logger.LogInformation(
+                    "Starting listener for bus: {BusName}, queue: {QueueName}, topics: {TopicNames} and sessions: {RequiresSession}",
+                    busName,
+                    queueName,
+                    topicNames,
+                    descriptor.RequiresSession);
+
+                return StartListener(descriptor, queueName, topicNames, cancellationToken).AsTask();
             });
 
         await Task.WhenAll(tasks);
+    }
+
+    private ValueTask StartListener(MessageHandlerDescriptor descriptor, string queueName, string[] topicNames, CancellationToken cancellationToken)
+    {
+        Func<SerializedEnvelope, CancellationToken, ValueTask> messageCallback = (se, ct) => MessageCallback(descriptor, queueName, se, ct);
+
+        return descriptor.RequiresSession
+            ? transport.StartSessionListener(queueName, topicNames, messageCallback, cancellationToken)
+            : transport.StartListener(queueName, topicNames, messageCallback, cancellationToken);
     }
 
     private async ValueTask MessageCallback(
