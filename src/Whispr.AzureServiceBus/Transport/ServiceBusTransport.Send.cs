@@ -24,7 +24,7 @@ internal sealed partial class ServiceBusTransport
         }
     }
 
-    private static ServiceBusMessage CreateServiceBusMessage(SerializedEnvelope envelope)
+    internal static ServiceBusMessage CreateServiceBusMessage(SerializedEnvelope envelope)
     {
         var message = new ServiceBusMessage(envelope.Body)
         {
@@ -32,6 +32,7 @@ internal sealed partial class ServiceBusTransport
             ApplicationProperties = { [MessageTypePropertyName] = envelope.MessageType },
             MessageId = envelope.MessageId,
             CorrelationId = envelope.CorrelationId,
+            SessionId = envelope.SessionId,
         };
 
         if (envelope.DeferredUntil.HasValue)

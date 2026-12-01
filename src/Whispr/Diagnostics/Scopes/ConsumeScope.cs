@@ -30,6 +30,7 @@ internal sealed class ConsumeScope(Activity activity) : IDisposable
     {
         activity.SetTag(TagNames.MessageId, envelope.MessageId);
         activity.SetTag(TagNames.MessageType, envelope.MessageType);
+        activity.SetTag(TagNames.SessionId, envelope.SessionId);
         return this;
     }
 

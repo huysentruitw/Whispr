@@ -205,6 +205,74 @@ Deferred messages are supported without the delayed message exchange plugin, by 
 
 ☝️ Requires RabbitMQ 3.10 or newer for quorum queues with a message TTL. Queues created by Whispr are not converted, so delete an existing classic queue with the same name before switching to this transport.
 
+## 🧵 Sessions
+
+Messages that are published in the same session are handled one at a time, in the order the transport received them, while different sessions are handled in parallel. Use this when messages about the same thing, e.g. the same order, must never be handled concurrently.
+
+Publish a message in a session:
+
+```csharp
+await publisher.Publish(message, options => options.InSession(orderId.ToString()), cancellationToken);
+```
+
+and mark the message handler as requiring sessions:
+
+```csharp
+[RequiresSession]
+public sealed class OrderHandler : IMessageHandler<OrderPlaced>, IMessageHandler<OrderPaid>
+{
+    ...
+}
+```
+
+☝️ A message handler has a single queue, so a session spans all message types of the handler. Handle message types that share a session in the same handler.
+
+> ⚠️ Every message for a handler that requires sessions must be published in a session. A message without a session ID never reaches the handler.
+
+> ⚠️ Whether a queue uses sessions can't be changed afterward. Adding or removing `[RequiresSession]` on a handler with an existing queue fails at startup, until the queue is deleted or the handler is renamed.
+
+### Order within a session
+
+The messages of a session are handled in the order the transport received them:
+
+- A message that fails to be handled is retried before the next message of its session. Once it's dead-lettered, the session continues with the next message.
+- A deferred message takes its place in the session when its deferral ends.
+- With the transactional outbox, the messages of a session are sent one by one in the order they were published, as long as they're part of the same batch. A failed send attempt, or several instances that process the same outbox, can change the order.
+
+### Sessions with the transactional outbox
+
+The outbox only stores the session ID of a message when sessions are enabled, as this requires an extra column:
+
+```csharp
+modelBuilder.AddOutboxMessageEntity(schemaName: "Application", enableSessions: true);
+```
+
+Add an EF Core migration for the new `SessionId` column and apply it **before** deploying. Publishing a message in a session through an outbox without sessions throws an `InvalidOperationException`.
+
+### Sessions per transport
+
+**Azure Service Bus** supports sessions natively. The queue of the handler is created with sessions enabled, and the instances of an application share its sessions: each session is locked by one instance at a time.
+
+```csharp
+services
+    .AddWhispr()
+        .AddAzureServiceBusTransport(options =>
+        {
+            options.SessionConcurrencyLimit = 16; // Defaults to QueueConcurrencyLimit
+            options.SessionIdleTimeout = TimeSpan.FromSeconds(1);
+        });
+```
+
+- `SessionConcurrencyLimit` is the number of sessions handled concurrently from the same queue, per instance.
+- After its last message, a session keeps its slot for at most `SessionIdleTimeout`, waiting for a next message. With many sessions that only have a few messages each, keep this timeout short.
+- A session that is handled for more than a minute in a row is released, so it gives way to other sessions.
+
+> ⚠️ When the lock of a session is lost, e.g. because a handler runs longer than the lock renewal duration of 5 minutes, the session is picked up again, possibly by another instance. The cancellation token of the running handler is signaled, so honor it in handlers that must never run concurrently for the same session.
+
+**RabbitMQ** has no sessions, so they are emulated. The queue of the handler is declared with a single active consumer, which means one instance at a time consumes the queue, handling up to `SessionConcurrencyLimit` sessions concurrently. A message that fails to be handled is retried in place instead of being requeued, to keep its position in the session. At most `SessionConcurrencyLimit` messages are received ahead, so a burst of messages for one session holds up the other sessions until it is handled.
+
+**In-memory** sessions are handled one at a time within the process. Like other messages on this transport, a message that fails to be handled is not retried.
+
 ## 🪄 Filters
 
 ### Pipeline

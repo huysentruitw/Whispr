@@ -5,13 +5,36 @@ internal sealed class EntityManager(
     QueueCreationOptions queueCreationOptions,
     TopicCreationOptions topicCreationOptions)
 {
-    public async Task CreateQueueIfNotExists(string queueName, CancellationToken cancellationToken = default)
+    public async Task CreateQueueIfNotExists(string queueName, bool requiresSession, CancellationToken cancellationToken = default)
     {
-        if (!await administrationClient.QueueExistsAsync(queueName, cancellationToken))
-            await CreateQueue(queueName, cancellationToken);
+        var queue = await GetQueueOrDefault(queueName, cancellationToken);
+        if (queue is null && await TryCreateQueue(queueName, requiresSession, cancellationToken))
+            return;
+
+        // Also verifies a queue that another instance created in the meantime
+        queue ??= await administrationClient.GetQueueAsync(queueName, cancellationToken);
+
+        if (queue.RequiresSession != requiresSession)
+        {
+            throw new InvalidOperationException(
+                $"Queue '{queueName}' {(queue.RequiresSession ? "requires" : "does not require")} sessions, unlike its message handler. " +
+                "This can't be changed for an existing queue, so delete the queue or rename the message handler.");
+        }
     }
 
-    private async Task CreateQueue(string queueName, CancellationToken cancellationToken = default)
+    private async Task<QueueProperties?> GetQueueOrDefault(string queueName, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await administrationClient.GetQueueAsync(queueName, cancellationToken);
+        }
+        catch (ServiceBusException ex) when (ex.Reason == ServiceBusFailureReason.MessagingEntityNotFound)
+        {
+            return null;
+        }
+    }
+
+    private async Task<bool> TryCreateQueue(string queueName, bool requiresSession, CancellationToken cancellationToken = default)
     {
         try
         {
@@ -23,15 +46,16 @@ internal sealed class EntityManager(
                 DeadLetteringOnMessageExpiration = true,
                 LockDuration = queueCreationOptions.LockDuration,
                 MaxDeliveryCount = queueCreationOptions.MaxDeliveryCount,
+                RequiresSession = requiresSession,
             };
 
             var createResponse = await administrationClient.CreateQueueAsync(createOptions, cancellationToken);
             if (createResponse.HasValue && createResponse.Value.Status == EntityStatus.Active)
-                return;
+                return true;
         }
         catch (ServiceBusException ex) when (ex.Reason == ServiceBusFailureReason.MessagingEntityAlreadyExists)
         {
-            return;
+            return false;
         }
 
         throw new InvalidOperationException($"Creation of queue '{queueName}' failed");

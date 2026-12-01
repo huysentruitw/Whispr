@@ -5,6 +5,9 @@
 ### Features
 
 - PostgreSQL support for the EF Core outbox. Set `OutboxOptions.SqlDialect` to `SqlDialect.PostgreSql` and pass the same dialect to `AddOutboxMessageEntity`. The default stays `SqlDialect.MsSql`.
+- Sessions. Messages published with `options.InSession(sessionId)` are handled one at a time, in order, by message handlers marked with `[RequiresSession]`, while different sessions are handled in parallel. Supported natively by the Azure Service Bus transport (`SessionConcurrencyLimit`, `SessionIdleTimeout`) and emulated by the RabbitMQ and in-memory transports. See the README for the guarantees per transport.
+- The EF Core outbox stores the session ID of a message when sessions are enabled with `AddOutboxMessageEntity(enableSessions: true)`, which requires a migration for the new `SessionId` column. An outbox without sessions needs no migration.
+- `ITransport.StartSessionListener` and `SessionSequencer` for custom transports. An existing custom transport keeps working, and throws a `NotSupportedException` for a message handler that requires sessions until it implements the new method.
 
 ### Fixes
 

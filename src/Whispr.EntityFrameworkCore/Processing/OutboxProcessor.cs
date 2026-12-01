@@ -74,7 +74,7 @@ internal sealed class OutboxProcessor<TDbContext>(
 
         var results = outboxMessages.Length == 1
             ? [await TrySendMessage(outboxMessages[0])]
-            : await Task.WhenAll(outboxMessages.Select(TrySendMessage));
+            : await TrySendMessages(outboxMessages);
 
         var processedMessageIds = results
             .Where(x => x.Error is null)
@@ -100,6 +100,31 @@ internal sealed class OutboxProcessor<TDbContext>(
         // Also query the next batch right away when a full batch failed, as the failed messages are rescheduled
         // and other messages can be waiting behind them
         return processedMessageIds.Length > 0 || outboxMessages.Length >= _maxMessageBatchSize;
+    }
+
+    private async Task<SendResult[]> TrySendMessages(OutboxMessage[] outboxMessages)
+    {
+        // The messages of a session are sent one by one to keep their order, the other messages in parallel
+        var sendingMessages = Task.WhenAll(outboxMessages
+            .Where(x => x.SessionId is null)
+            .Select(TrySendMessage));
+
+        var sendingSessions = Task.WhenAll(outboxMessages
+            .Where(x => x.SessionId is not null)
+            .GroupBy(x => x.SessionId)
+            .Select(session => TrySendMessagesInOrder(session.OrderBy(x => x.Id))));
+
+        return [.. await sendingMessages, .. (await sendingSessions).SelectMany(x => x)];
+    }
+
+    private async Task<List<SendResult>> TrySendMessagesInOrder(IEnumerable<OutboxMessage> outboxMessages)
+    {
+        var results = new List<SendResult>();
+
+        foreach (var outboxMessage in outboxMessages)
+            results.Add(await TrySendMessage(outboxMessage));
+
+        return results;
     }
 
     private async Task<SendResult> TrySendMessage(OutboxMessage outboxMessage)
@@ -166,6 +191,7 @@ internal sealed class OutboxProcessor<TDbContext>(
             MessageId = outboxMessage.MessageId,
             CorrelationId = outboxMessage.CorrelationId,
             DeferredUntil = outboxMessage.DeferredUntil,
+            SessionId = outboxMessage.SessionId,
         };
     }
 

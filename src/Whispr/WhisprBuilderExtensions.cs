@@ -35,6 +35,7 @@ public static class WhisprBuilderExtensions
             {
                 HandlerType = handlerType,
                 MessageTypes = interfaces.Select(i => i.GetGenericArguments().First()).ToArray(),
+                RequiresSession = handlerType.IsDefined(typeof(RequiresSessionAttribute), inherit: false),
             });
         }
 

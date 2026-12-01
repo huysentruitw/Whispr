@@ -5,6 +5,14 @@ internal sealed class Outbox<TDbContext>(TDbContext dbContext, OutboxProcessorTr
 {
     public async ValueTask Add(string topicName, SerializedEnvelope envelope, CancellationToken cancellationToken = default)
     {
+        // Without the column, the message would silently leave its session
+        if (envelope.SessionId is not null && !StoresSessionId())
+        {
+            throw new InvalidOperationException(
+                $"The outbox of {typeof(TDbContext).Name} does not store the session ID of a message. " +
+                $"Enable sessions when calling {nameof(ModelBuilderExtensions.AddOutboxMessageEntity)} and add a migration.");
+        }
+
         var traceParent = Activity.Current?.Id;
 
         var outboxMessage = new OutboxMessage
@@ -15,6 +23,7 @@ internal sealed class Outbox<TDbContext>(TDbContext dbContext, OutboxProcessorTr
             CorrelationId = envelope.CorrelationId,
             TraceParent = traceParent,
             DeferredUntil = envelope.DeferredUntil?.ToUniversalTime(),
+            SessionId = envelope.SessionId,
             DestinationTopicName = topicName,
             CreatedAtUtc = DateTimeOffset.UtcNow,
         };
@@ -22,6 +31,9 @@ internal sealed class Outbox<TDbContext>(TDbContext dbContext, OutboxProcessorTr
         await dbContext.Set<OutboxMessage>()
             .AddAsync(outboxMessage, cancellationToken);
     }
+
+    private bool StoresSessionId()
+        => dbContext.Model.FindEntityType(typeof(OutboxMessage))?.FindProperty(nameof(OutboxMessage.SessionId)) is not null;
 
     public void Dispose()
     {

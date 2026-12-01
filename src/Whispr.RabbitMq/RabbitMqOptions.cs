@@ -22,6 +22,13 @@ public sealed record RabbitMqOptions
     public int QueueConcurrencyLimit { get; set; } = 1;
 
     /// <summary>
+    /// The maximum number of sessions allowed to be handled concurrently from the same queue, for message handlers
+    /// that require sessions. When not set, <see cref="QueueConcurrencyLimit"/> is used.
+    /// </summary>
+    /// <remarks>The messages of one session are always handled one at a time.</remarks>
+    public int? SessionConcurrencyLimit { get; set; }
+
+    /// <summary>
     /// The maximum number of deliveries, after which a message is dead-lettered.
     /// </summary>
     public int MaxDeliveryCount { get; set; } = 5;

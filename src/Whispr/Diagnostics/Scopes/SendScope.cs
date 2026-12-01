@@ -25,6 +25,7 @@ internal sealed class SendScope(Activity activity) : IDisposable
         activity.DisplayName = $"Sending {envelope.MessageType}";
         activity.SetTag(TagNames.MessageId, envelope.MessageId);
         activity.SetTag(TagNames.MessageType, envelope.MessageType);
+        activity.SetTag(TagNames.SessionId, envelope.SessionId);
         return this;
     }
 

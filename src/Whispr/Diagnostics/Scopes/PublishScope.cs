@@ -20,6 +20,7 @@ internal sealed class PublishScope(Activity activity) : IDisposable
         activity.DisplayName = $"Publishing {envelope.MessageType}";
         activity.SetTag(TagNames.MessageId, envelope.MessageId);
         activity.SetTag(TagNames.MessageType, envelope.MessageType);
+        activity.SetTag(TagNames.SessionId, envelope.SessionId);
         return this;
     }
 

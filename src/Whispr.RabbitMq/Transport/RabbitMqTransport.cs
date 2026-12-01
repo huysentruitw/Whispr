@@ -12,5 +12,6 @@ internal sealed partial class RabbitMqTransport(
 {
     private const string MessageTypeHeaderName = "MessageType";
     private const string DeferredUntilHeaderName = "DeferredUntil";
+    private const string SessionIdHeaderName = "SessionId";
     private const string ContentType = "application/json";
 }

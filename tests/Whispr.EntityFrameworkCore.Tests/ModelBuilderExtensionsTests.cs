@@ -45,6 +45,34 @@ public sealed class ModelBuilderExtensionsTests
         Assert.Equal("\"processed_at_utc\" IS NULL AND \"parked_at_utc\" IS NULL", GetPendingIndexFilter(model));
     }
 
+    [Theory]
+    [InlineData(SqlDialect.MsSql)]
+    [InlineData(SqlDialect.PostgreSql)]
+    public void Given_SessionsNotEnabled_When_AddOutboxMessageEntity_Then_SessionIdIsNotInModel(SqlDialect sqlDialect)
+    {
+        // Arrange & Act
+        var model = TestModel.Build(sqlDialect, modelBuilder => modelBuilder.AddOutboxMessageEntity(sqlDialect: sqlDialect));
+
+        // Assert
+        Assert.Null(model.FindEntityType(typeof(OutboxMessage))!.FindProperty(nameof(OutboxMessage.SessionId)));
+    }
+
+    [Theory]
+    [InlineData(SqlDialect.MsSql)]
+    [InlineData(SqlDialect.PostgreSql)]
+    public void Given_SessionsEnabled_When_AddOutboxMessageEntity_Then_SessionIdIsMappedAsNullableWithMaxLength(SqlDialect sqlDialect)
+    {
+        // Arrange & Act
+        var model = TestModel.Build(sqlDialect, modelBuilder => modelBuilder.AddOutboxMessageEntity(sqlDialect: sqlDialect, enableSessions: true));
+
+        // Assert
+        var property = model.FindEntityType(typeof(OutboxMessage))!.FindProperty(nameof(OutboxMessage.SessionId));
+        Assert.NotNull(property);
+        Assert.True(property.IsNullable);
+        Assert.Equal(128, property.GetMaxLength());
+        Assert.Equal(PublishOptions.MaxSessionIdLength, property.GetMaxLength());
+    }
+
     private static string? GetPendingIndexFilter(IModel model)
         => model.FindEntityType(typeof(OutboxMessage))!
             .GetIndexes()

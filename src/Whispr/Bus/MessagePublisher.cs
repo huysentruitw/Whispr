@@ -32,6 +32,7 @@ internal sealed class MessagePublisher(
             DestinationTopicName = topicNamingConvention.Format(runtimeType),
             CorrelationId = options.CorrelationId,
             DeferredUntil = options.DeferredUntil,
+            SessionId = options.SessionId,
         };
 
         using var publishScope = diagnosticEventListener.Publish(busName, envelope);
@@ -58,6 +59,7 @@ internal sealed class MessagePublisher(
             MessageId = envelope.MessageId,
             CorrelationId = envelope.CorrelationId,
             DeferredUntil = envelope.DeferredUntil,
+            SessionId = envelope.SessionId,
         };
 
         // When an outbox is available, we add the message to the outbox instead of sending it directly.

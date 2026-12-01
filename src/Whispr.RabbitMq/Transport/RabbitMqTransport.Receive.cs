@@ -20,32 +20,91 @@ internal sealed partial class RabbitMqTransport
         Func<SerializedEnvelope, CancellationToken, ValueTask> messageCallback,
         CancellationToken cancellationToken = default)
     {
-        await topologyManager.DeclareQueue(queueName, topicNames, cancellationToken);
+        await topologyManager.DeclareQueue(queueName, topicNames, requiresSession: false, cancellationToken);
 
-        var concurrencyLimit = (ushort)Math.Clamp(options.QueueConcurrencyLimit, 1, ushort.MaxValue);
-        var connection = await connectionProvider.GetConnection(cancellationToken);
-        var channel = await connection.CreateChannelAsync(
-            new CreateChannelOptions(
-                publisherConfirmationsEnabled: false,
-                publisherConfirmationTrackingEnabled: false,
-                consumerDispatchConcurrency: concurrencyLimit),
-            cancellationToken);
-
-        // Limit the unacknowledged messages to the ones being handled, so other instances can pick up the rest
-        await channel.BasicQosAsync(prefetchSize: 0, prefetchCount: concurrencyLimit, global: false, cancellationToken);
+        var concurrencyLimit = GetConcurrencyLimit(options.QueueConcurrencyLimit);
+        var channel = await CreateConsumerChannel(dispatchConcurrency: concurrencyLimit, prefetchCount: concurrencyLimit, cancellationToken);
 
         var listener = new Listener(queueName, channel);
         var consumer = new AsyncEventingBasicConsumer(channel);
-        consumer.ReceivedAsync += (_, args) => ProcessMessage(listener, args, messageCallback);
+        consumer.ReceivedAsync += (_, args) => ProcessMessage(listener, args, messageCallback, inSession: false);
 
         await listener.Start(consumer, cancellationToken);
         _listeners.Enqueue(listener);
     }
 
+    public async ValueTask StartSessionListener(
+        string queueName,
+        string[] topicNames,
+        Func<SerializedEnvelope, CancellationToken, ValueTask> messageCallback,
+        CancellationToken cancellationToken = default)
+    {
+        await topologyManager.DeclareQueue(queueName, topicNames, requiresSession: true, cancellationToken);
+
+        // Messages are dispatched one by one, to queue them per session in the order they were received
+        var concurrencyLimit = GetConcurrencyLimit(options.SessionConcurrencyLimit ?? options.QueueConcurrencyLimit);
+        var channel = await CreateConsumerChannel(dispatchConcurrency: 1, prefetchCount: concurrencyLimit, cancellationToken);
+
+        var listener = new Listener(queueName, channel);
+        var sessionSequencer = new SessionSequencer();
+        var consumer = new AsyncEventingBasicConsumer(channel);
+        consumer.ReceivedAsync += (_, args) => DispatchSessionMessage(listener, sessionSequencer, args, messageCallback);
+
+        await listener.Start(consumer, cancellationToken);
+        _listeners.Enqueue(listener);
+    }
+
+    private static ushort GetConcurrencyLimit(int concurrencyLimit)
+        => (ushort)Math.Clamp(concurrencyLimit, 1, ushort.MaxValue);
+
+    private async Task<IChannel> CreateConsumerChannel(ushort dispatchConcurrency, ushort prefetchCount, CancellationToken cancellationToken)
+    {
+        var connection = await connectionProvider.GetConnection(cancellationToken);
+        var channel = await connection.CreateChannelAsync(
+            new CreateChannelOptions(
+                publisherConfirmationsEnabled: false,
+                publisherConfirmationTrackingEnabled: false,
+                consumerDispatchConcurrency: dispatchConcurrency),
+            cancellationToken);
+
+        // Limit the unacknowledged messages to the ones being handled, so other instances can pick up the rest
+        await channel.BasicQosAsync(prefetchSize: 0, prefetchCount, global: false, cancellationToken);
+
+        return channel;
+    }
+
+    private Task DispatchSessionMessage(
+        Listener listener,
+        SessionSequencer sessionSequencer,
+        BasicDeliverEventArgs args,
+        Func<SerializedEnvelope, CancellationToken, ValueTask> messageCallback)
+    {
+        // The body is only valid until this handler returns, while the message is processed afterward
+        var message = new BasicDeliverEventArgs(
+            args.ConsumerTag,
+            args.DeliveryTag,
+            args.Redelivered,
+            args.Exchange,
+            args.RoutingKey,
+            args.BasicProperties,
+            args.Body.ToArray(),
+            args.CancellationToken);
+
+        var sessionId = GetStringHeader(message.BasicProperties.Headers, SessionIdHeaderName);
+
+        // Not awaited, so the next message is dispatched while this one waits for its turn in its session
+        _ = sessionId is null
+            ? ProcessMessage(listener, message, messageCallback, inSession: true)
+            : sessionSequencer.Enqueue(sessionId, () => ProcessMessage(listener, message, messageCallback, inSession: true));
+
+        return Task.CompletedTask;
+    }
+
     private async Task ProcessMessage(
         Listener listener,
         BasicDeliverEventArgs args,
-        Func<SerializedEnvelope, CancellationToken, ValueTask> messageCallback)
+        Func<SerializedEnvelope, CancellationToken, ValueTask> messageCallback,
+        bool inSession)
     {
         // When the listener stopped already, the message is made available again when its channel closes
         if (!listener.TryEnter())
@@ -53,7 +112,7 @@ internal sealed partial class RabbitMqTransport
 
         try
         {
-            await ProcessMessage(listener, args, messageCallback, args.BasicProperties.Headers);
+            await ProcessMessage(listener, args, messageCallback, args.BasicProperties.Headers, inSession);
         }
         catch (Exception ex)
         {
@@ -74,7 +133,8 @@ internal sealed partial class RabbitMqTransport
         Listener listener,
         BasicDeliverEventArgs args,
         Func<SerializedEnvelope, CancellationToken, ValueTask> messageCallback,
-        IDictionary<string, object?>? headers)
+        IDictionary<string, object?>? headers,
+        bool inSession)
     {
         var messageType = GetStringHeader(headers, MessageTypeHeaderName);
 
@@ -89,6 +149,19 @@ internal sealed partial class RabbitMqTransport
             return;
         }
 
+        var sessionId = GetStringHeader(headers, SessionIdHeaderName);
+
+        if (inSession && sessionId is null)
+        {
+            await DeadLetter(
+                listener,
+                args,
+                deadLetterReason: "Missing session ID",
+                deadLetterErrorDescription: "The session ID is missing from the headers, while the message handler requires sessions.");
+
+            return;
+        }
+
         var serializedEnvelope = new SerializedEnvelope
         {
             Body = Encoding.UTF8.GetString(args.Body.Span),
@@ -96,10 +169,28 @@ internal sealed partial class RabbitMqTransport
             MessageId = args.BasicProperties.MessageId ?? string.Empty,
             CorrelationId = args.BasicProperties.CorrelationId,
             DeferredUntil = GetDateTimeOffsetHeader(headers, DeferredUntilHeaderName),
+            SessionId = sessionId,
         };
 
         var deliveryCount = GetDeliveryCount(headers);
 
+        // A requeued message is redelivered behind the messages that were received already, so in a session a failed
+        // message is retried in place to keep its position
+        while (!await TryProcessMessage(listener, args, messageCallback, serializedEnvelope, deliveryCount, retryInPlace: inSession))
+            deliveryCount++;
+    }
+
+    /// <summary>
+    /// Processes and settles the message. Returns <see langword="false"/> when it has to be processed again.
+    /// </summary>
+    private async Task<bool> TryProcessMessage(
+        Listener listener,
+        BasicDeliverEventArgs args,
+        Func<SerializedEnvelope, CancellationToken, ValueTask> messageCallback,
+        SerializedEnvelope serializedEnvelope,
+        int deliveryCount,
+        bool retryInPlace)
+    {
         try
         {
             // The stopping token is signaled when the listener is stopping
@@ -112,11 +203,11 @@ internal sealed partial class RabbitMqTransport
                 "Dead-lettering message with ID {MessageId} from queue {QueueName}: unsupported message type {MessageType}",
                 serializedEnvelope.MessageId,
                 listener.QueueName,
-                messageType);
+                serializedEnvelope.MessageType);
 
             // Retrying won't help, so dead-letter immediately instead of exhausting the max delivery count.
             await DeadLetter(listener, args, deadLetterReason: "Unsupported message type", deadLetterErrorDescription: ex.Message);
-            return;
+            return true;
         }
         catch (MessageDeserializationException ex)
         {
@@ -125,7 +216,7 @@ internal sealed partial class RabbitMqTransport
                 "Dead-lettering message with ID {MessageId} from queue {QueueName}: failed to deserialize message type {MessageType}",
                 serializedEnvelope.MessageId,
                 listener.QueueName,
-                messageType);
+                serializedEnvelope.MessageType);
 
             // The body won't change between deliveries, so retrying won't help either.
             await DeadLetter(
@@ -134,7 +225,7 @@ internal sealed partial class RabbitMqTransport
                 deadLetterReason: "Deserialization failed",
                 deadLetterErrorDescription: ex.InnerException?.Message ?? ex.Message);
 
-            return;
+            return true;
         }
         catch (Exception ex) when (deliveryCount >= options.MaxDeliveryCount && !listener.StoppingToken.IsCancellationRequested)
         {
@@ -146,7 +237,7 @@ internal sealed partial class RabbitMqTransport
                 deliveryCount);
 
             await DeadLetter(listener, args, deadLetterReason: "MaxDeliveryCountExceeded", deadLetterErrorDescription: ex.Message, ex);
-            return;
+            return true;
         }
         catch (Exception ex)
         {
@@ -154,7 +245,7 @@ internal sealed partial class RabbitMqTransport
 
             logger.LogError(
                 ex,
-                "Failed to process message with ID {MessageId} and correlation ID {CorrelationId} (delivery {DeliveryCount}), requeueing in {RetryDelay}",
+                "Failed to process message with ID {MessageId} and correlation ID {CorrelationId} (delivery {DeliveryCount}), retrying in {RetryDelay}",
                 serializedEnvelope.MessageId,
                 serializedEnvelope.CorrelationId,
                 deliveryCount,
@@ -164,12 +255,16 @@ internal sealed partial class RabbitMqTransport
             // survive short outages of external dependencies. The message stays unacknowledged in the meantime.
             await DelayRetry(retryDelay, listener.StoppingToken);
 
+            if (retryInPlace && !listener.StoppingToken.IsCancellationRequested)
+                return false;
+
             await listener.Channel.BasicNackAsync(args.DeliveryTag, multiple: false, requeue: true, CancellationToken.None);
-            return;
+            return true;
         }
 
         // Settle without cancellation, so a successfully handled message isn't reprocessed when the listener is stopping
         await listener.Channel.BasicAckAsync(args.DeliveryTag, multiple: false, CancellationToken.None);
+        return true;
     }
 
     private async Task DeadLetter(
