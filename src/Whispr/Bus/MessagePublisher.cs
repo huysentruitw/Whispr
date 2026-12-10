@@ -16,8 +16,7 @@ internal sealed class MessagePublisher(
         // Use the runtime type, so a message published through a base type or interface
         // is routed, typed and serialized as the concrete message type.
         var runtimeType = message.GetType();
-        var messageType = runtimeType.FullName
-            ?? throw new InvalidOperationException("Message type must have a full name");
+        var messageType = MessageTypeNames.GetPublishName(runtimeType);
 
         var options = new PublishOptions();
         configure?.Invoke(options);

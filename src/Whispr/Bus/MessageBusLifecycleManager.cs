@@ -37,13 +37,19 @@ internal sealed class MessageBusLifecycleManager(
 
     private async ValueTask StartListeners(CancellationToken cancellationToken = default)
     {
-        var tasks = messageHandlerDescriptors
-            .Select(descriptor =>
+        // Resolve the message type names of all handlers first, so a conflicting alias fails before any listener starts.
+        var listeners = messageHandlerDescriptors
+            .Select(descriptor => (Descriptor: descriptor, MessageTypes: MessageTypeNames.CreateLookup(descriptor.HandlerType, descriptor.MessageTypes)))
+            .ToArray();
+
+        var tasks = listeners
+            .Select(listener =>
             {
+                var (descriptor, messageTypes) = listener;
                 var queueName = queueNamingConvention.Format(descriptor.HandlerType);
                 var topicNames = descriptor.MessageTypes.Select(topicNamingConvention.Format).ToArray();
                 logger.LogInformation("Starting listener for bus: {BusName}, queue: {QueueName} and topics: {TopicNames}", busName, queueName, topicNames);
-                return transport.StartListener(queueName, topicNames, (se, ct) => MessageCallback(descriptor, queueName, se, ct), cancellationToken).AsTask();
+                return transport.StartListener(queueName, topicNames, (se, ct) => MessageCallback(descriptor, messageTypes, queueName, se, ct), cancellationToken).AsTask();
             });
 
         await Task.WhenAll(tasks);
@@ -51,14 +57,16 @@ internal sealed class MessageBusLifecycleManager(
 
     private async ValueTask MessageCallback(
         MessageHandlerDescriptor descriptor,
+        IReadOnlyDictionary<string, Type> messageTypes,
         string queueName,
         SerializedEnvelope serializedEnvelope,
         CancellationToken cancellationToken = default)
     {
+        // Resolve the message type by its full name or one of its aliases
+        if (!messageTypes.TryGetValue(serializedEnvelope.MessageType, out var messageType))
+            throw new UnsupportedMessageTypeException(descriptor.HandlerType, serializedEnvelope.MessageType);
+
         // Create a scoped message processor and forward the envelope
-        var messageType = descriptor.MessageTypes.SingleOrDefault(type => type.FullName == serializedEnvelope.MessageType)
-            ?? throw new UnsupportedMessageTypeException(descriptor.HandlerType, serializedEnvelope.MessageType);
-        
         await using var scope = serviceScopeFactory.CreateAsyncScope();
         var processor = CreateMessageProcessor(descriptor.HandlerType, messageType, scope.ServiceProvider);
         await processor.Process(queueName, serializedEnvelope, cancellationToken);

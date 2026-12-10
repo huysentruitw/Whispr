@@ -164,6 +164,83 @@ public sealed class MessagePublisherTests
         Assert.Equal("Derived content", messageElement.GetProperty("extra").GetString());
     }
 
+    [Fact]
+    public async Task Given_MessageTypeAlias_When_Publish_Then_UsesFullName()
+    {
+        // Arrange
+        var testHarness = TestHarness.Create([]);
+        var sentEnvelope = testHarness.CaptureSentEnvelope();
+
+        // Act
+        await testHarness.Publisher.Publish(new AliasedTestMessage("Test content"), null, CancellationToken.None);
+
+        // Assert
+        Assert.NotNull(sentEnvelope.Value);
+        Assert.Equal(typeof(AliasedTestMessage).FullName, sentEnvelope.Value.MessageType);
+    }
+
+    [Fact]
+    public async Task Given_PublishAsAlias_When_Publish_Then_UsesAlias()
+    {
+        // Arrange
+        var testHarness = TestHarness.Create([]);
+        var sentEnvelope = testHarness.CaptureSentEnvelope();
+
+        // Act
+        await testHarness.Publisher.Publish(new PublishedAsAliasTestMessage("Test content"), null, CancellationToken.None);
+
+        // Assert
+        Assert.NotNull(sentEnvelope.Value);
+        Assert.Equal("Old.Namespace.PublishedAsAliasTestMessage", sentEnvelope.Value.MessageType);
+
+        var envelope = JsonSerializer.Deserialize<Envelope<PublishedAsAliasTestMessage>>(sentEnvelope.Value.Body);
+        Assert.NotNull(envelope);
+        Assert.Equal("Old.Namespace.PublishedAsAliasTestMessage", envelope.MessageType);
+    }
+
+    [Fact]
+    public async Task Given_PublishAsAlias_When_Publish_Then_UsesTopicOfMessageType()
+    {
+        // Arrange
+        var testHarness = TestHarness.Create([]);
+
+        // Act
+        await testHarness.Publisher.Publish(new PublishedAsAliasTestMessage("Test content"), null, CancellationToken.None);
+
+        // Assert
+        testHarness.MessageSender.Verify(
+            x => x.Send("topic-PublishedAsAliasTestMessage", It.IsAny<SerializedEnvelope>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task Given_BaseTypeWithPublishAsAlias_When_PublishDerivedType_Then_UsesFullNameOfDerivedType()
+    {
+        // Arrange
+        var testHarness = TestHarness.Create([]);
+        var sentEnvelope = testHarness.CaptureSentEnvelope();
+
+        // Act
+        await testHarness.Publisher.Publish(new DerivedFromPublishedAsAliasTestMessage("Test content"), null, CancellationToken.None);
+
+        // Assert
+        Assert.NotNull(sentEnvelope.Value);
+        Assert.Equal(typeof(DerivedFromPublishedAsAliasTestMessage).FullName, sentEnvelope.Value.MessageType);
+    }
+
+    [Fact]
+    public async Task Given_MultiplePublishAsAliases_When_Publish_Then_ThrowsInvalidOperationException()
+    {
+        // Arrange
+        var testHarness = TestHarness.Create([]);
+
+        // Act & Assert
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            async () => await testHarness.Publisher.Publish(new MultiplePublishAsAliasesTestMessage("Test content"), null, CancellationToken.None));
+
+        testHarness.VerifyTransportNotUsed();
+    }
+
     private sealed class TestHarness
     {
         public static TestHarness Create(IEnumerable<IPublishFilter> filters, JsonSerializerOptions? jsonSerializerOptions = null)
@@ -253,4 +330,16 @@ public sealed class MessagePublisherTests
     private record BaseTestMessage(string Text);
 
     private sealed record DerivedTestMessage(string Text, string Extra) : BaseTestMessage(Text);
+
+    [MessageTypeAlias("Old.Namespace.AliasedTestMessage")]
+    private sealed record AliasedTestMessage(string Text);
+
+    [MessageTypeAlias("Old.Namespace.PublishedAsAliasTestMessage", PublishAsAlias = true)]
+    private record PublishedAsAliasTestMessage(string Text);
+
+    private sealed record DerivedFromPublishedAsAliasTestMessage(string Text) : PublishedAsAliasTestMessage(Text);
+
+    [MessageTypeAlias("Old.Namespace.MultiplePublishAsAliasesTestMessage", PublishAsAlias = true)]
+    [MessageTypeAlias("Older.Namespace.MultiplePublishAsAliasesTestMessage", PublishAsAlias = true)]
+    private sealed record MultiplePublishAsAliasesTestMessage(string Text);
 }

@@ -1,6 +1,12 @@
 # Release notes
 
-## Unreleased
+## 4.4.0
+
+### Features
+
+- `[MessageTypeAlias]` declares another message type name for a message, e.g. its full name before it was moved to another namespace, so messages in transit with that name still reach its handlers. Set `PublishAsAlias` to keep publishing the old name while services that still run the old code consume the message.
+
+## 4.3.0
 
 ### Features
 

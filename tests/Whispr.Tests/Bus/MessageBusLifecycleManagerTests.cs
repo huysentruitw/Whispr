@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Whispr.Bus;
 using Whispr.Conventions;
 using Whispr.Descriptors;
+using Whispr.Diagnostics;
 using Whispr.Tests.TestInfrastructure;
 using Whispr.Transport;
 
@@ -78,6 +79,83 @@ public sealed class MessageBusLifecycleManagerTests
         Assert.Equal(typeof(MessageTwo).FullName, exception.MessageType);
     }
 
+    [Theory]
+    [InlineData("Old.Namespace.AliasedMessage")]
+    [InlineData("Older.Namespace.AliasedMessage")]
+    public async Task Given_MessageTypeAlias_When_MessageWithAliasReceived_Then_DispatchesToHandler(string alias)
+    {
+        // Arrange
+        var handler = new AliasedMessageHandler();
+        var testHarness = TestHarness.Create(
+            [new MessageHandlerDescriptor { HandlerType = typeof(AliasedMessageHandler), MessageTypes = [typeof(AliasedMessage)] }],
+            services => services.AddKeyedSingleton("BusName", handler));
+
+        var messageCallback = await testHarness.StartAndCaptureMessageCallback();
+        var serializedEnvelope = SerializedEnvelopeFactory.Create(new AliasedMessage("Test content")) with { MessageType = alias };
+
+        // Act
+        await messageCallback(serializedEnvelope, TestContext.Current.CancellationToken);
+
+        // Assert
+        var envelope = Assert.Single(handler.Envelopes);
+        Assert.Equal("Test content", envelope.Message.Text);
+    }
+
+    [Fact]
+    public async Task Given_MessageTypeAlias_When_MessageWithFullNameReceived_Then_DispatchesToHandler()
+    {
+        // Arrange
+        var handler = new AliasedMessageHandler();
+        var testHarness = TestHarness.Create(
+            [new MessageHandlerDescriptor { HandlerType = typeof(AliasedMessageHandler), MessageTypes = [typeof(AliasedMessage)] }],
+            services => services.AddKeyedSingleton("BusName", handler));
+
+        var messageCallback = await testHarness.StartAndCaptureMessageCallback();
+        var serializedEnvelope = SerializedEnvelopeFactory.Create(new AliasedMessage("Test content"));
+
+        // Act
+        await messageCallback(serializedEnvelope, TestContext.Current.CancellationToken);
+
+        // Assert
+        var envelope = Assert.Single(handler.Envelopes);
+        Assert.Equal("Test content", envelope.Message.Text);
+    }
+
+    [Fact]
+    public async Task Given_MessageTypesSharingName_When_Start_Then_ThrowsInvalidOperationExceptionAndStartsNoListener()
+    {
+        // Arrange
+        var descriptors = new[]
+        {
+            new MessageHandlerDescriptor { HandlerType = typeof(HandlerOne), MessageTypes = [typeof(MessageOne)] },
+            new MessageHandlerDescriptor { HandlerType = typeof(HandlerTwo), MessageTypes = [typeof(MessageOne), typeof(MessageOneAlias)] },
+        };
+        var testHarness = TestHarness.Create(descriptors);
+
+        // Act & Assert
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            async () => await testHarness.LifecycleManager.StartAsync(TestContext.Current.CancellationToken));
+
+        testHarness.Transport.Verify(
+            x => x.StartListener(It.IsAny<string>(), It.IsAny<string[]>(), It.IsAny<Func<SerializedEnvelope,CancellationToken,ValueTask>>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task Given_MessageTypeWithMultiplePublishAsAliases_When_Start_Then_ThrowsInvalidOperationException()
+    {
+        // Arrange
+        var descriptors = new[]
+        {
+            new MessageHandlerDescriptor { HandlerType = typeof(HandlerOne), MessageTypes = [typeof(MultiplePublishAsAliasesMessage)] },
+        };
+        var testHarness = TestHarness.Create(descriptors);
+
+        // Act & Assert
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            async () => await testHarness.LifecycleManager.StartAsync(TestContext.Current.CancellationToken));
+    }
+
     [Fact]
     public async Task When_Stop_Then_StopsListeners()
     {
@@ -95,11 +173,14 @@ public sealed class MessageBusLifecycleManagerTests
 
     private sealed class TestHarness
     {
-        public static TestHarness Create(IEnumerable<MessageHandlerDescriptor> descriptors)
+        public static TestHarness Create(IEnumerable<MessageHandlerDescriptor> descriptors, Action<IServiceCollection>? configureServices = null)
         {
             var transportMock = new Mock<ITransport>();
-            var serviceProvider = new ServiceCollection()
-                .BuildServiceProvider();
+            var services = new ServiceCollection()
+                .AddOptions()
+                .AddSingleton<IDiagnosticEventListener, NoOpDiagnosticsEventListener>();
+            configureServices?.Invoke(services);
+            var serviceProvider = services.BuildServiceProvider();
 
             var lifecycleManager = new MessageBusLifecycleManager(
                 "BusName",
@@ -117,6 +198,19 @@ public sealed class MessageBusLifecycleManagerTests
         public required MessageBusLifecycleManager LifecycleManager { get; internal init; }
 
         public required Mock<ITransport> Transport { get; internal init; }
+
+        public async Task<Func<SerializedEnvelope, CancellationToken, ValueTask>> StartAndCaptureMessageCallback()
+        {
+            Func<SerializedEnvelope, CancellationToken, ValueTask>? messageCallback = null;
+            Transport
+                .Setup(x => x.StartListener(It.IsAny<string>(), It.IsAny<string[]>(), It.IsAny<Func<SerializedEnvelope, CancellationToken, ValueTask>>(), It.IsAny<CancellationToken>()))
+                .Callback<string, string[], Func<SerializedEnvelope, CancellationToken, ValueTask>, CancellationToken>((_, _, callback, _) => messageCallback = callback)
+                .Returns(ValueTask.CompletedTask);
+
+            await LifecycleManager.StartAsync(TestContext.Current.CancellationToken);
+            Assert.NotNull(messageCallback);
+            return messageCallback;
+        }
 
         private static IQueueNamingConvention CreateQueueNamingConvention()
         {
@@ -144,4 +238,26 @@ public sealed class MessageBusLifecycleManagerTests
     private sealed record MessageOne(string Text);
 
     private sealed record MessageTwo(string Text);
+
+    [MessageTypeAlias("Old.Namespace.AliasedMessage")]
+    [MessageTypeAlias("Older.Namespace.AliasedMessage")]
+    private sealed record AliasedMessage(string Text);
+
+    private sealed class AliasedMessageHandler : IMessageHandler<AliasedMessage>
+    {
+        public List<Envelope<AliasedMessage>> Envelopes { get; } = [];
+
+        public ValueTask Handle(Envelope<AliasedMessage> envelope, CancellationToken cancellationToken)
+        {
+            Envelopes.Add(envelope);
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    [MessageTypeAlias("Whispr.Tests.Bus.MessageBusLifecycleManagerTests+MessageOne")]
+    private sealed record MessageOneAlias(string Text);
+
+    [MessageTypeAlias("Old.Namespace.MultiplePublishAsAliasesMessage", PublishAsAlias = true)]
+    [MessageTypeAlias("Older.Namespace.MultiplePublishAsAliasesMessage", PublishAsAlias = true)]
+    private sealed record MultiplePublishAsAliasesMessage(string Text);
 }
