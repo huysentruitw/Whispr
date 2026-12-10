@@ -4,7 +4,7 @@
     <Title>Whispr.RabbitMq</Title>
     <Description>A lightweight message bus implementation for Azure Service Bus with EF Core outbox. RabbitMQ integration.</Description>
 
-    <TargetFrameworks>net10.0</TargetFrameworks>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
 
@@ -17,7 +17,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="RabbitMQ.Client" Version="7.2.2" />
+    <PackageReference Include="RabbitMQ.Client" Version="7.3.0" />
   </ItemGroup>
 
   <ItemGroup>
