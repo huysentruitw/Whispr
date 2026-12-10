@@ -88,6 +88,25 @@ services
         .AddQueueNamingConvention<MyQueueNamingConvention>();
 ```
 
+## 🚚 Moving a message to another namespace
+
+A message is identified by the full name of its type, so moving it to another namespace or renaming it would leave messages still in transit (in an outbox, a queue, or published by a service that still runs the old code) without a handler. Declare the old full name with `[MessageTypeAlias]`, and handlers accept the message by its new full name and by its alias:
+
+```csharp
+namespace NewNamespace;
+
+[MessageTypeAlias("OldNamespace.SomethingHappened", PublishAsAlias = true)]
+public sealed record SomethingHappened(string Text);
+```
+
+With `PublishAsAlias`, the message is also published with its alias, so services that still run the old code keep receiving the name they know. To move a message without losing any messages:
+
+1. Move the message and add `[MessageTypeAlias("<old full name>", PublishAsAlias = true)]`. Deploy every service that publishes or consumes it.
+2. Remove `PublishAsAlias`, so the message is published with its new full name, and deploy again.
+3. Remove the attribute once no message with the old name is left in transit, e.g. along with a later deployment.
+
+☝️ The alias doesn't change topic names. The `DefaultTopicNamingConvention` includes the namespace, so moving a message also moves it to another topic. Use a topic naming convention without the namespace when you plan to move messages.
+
 ## 🧬 Serialization
 
 Messages are serialized with `System.Text.Json`, using the default `JsonSerializerOptions`. To customize the options, e.g. to serialize enums as strings:

@@ -5,6 +5,7 @@
 ### Features
 
 - PostgreSQL support for the EF Core outbox. Set `OutboxOptions.SqlDialect` to `SqlDialect.PostgreSql` and pass the same dialect to `AddOutboxMessageEntity`. The default stays `SqlDialect.MsSql`.
+- `[MessageTypeAlias]` declares another message type name for a message, e.g. its full name before it was moved to another namespace, so messages in transit with that name still reach its handlers. Set `PublishAsAlias` to keep publishing the old name while services that still run the old code consume the message.
 
 ### Fixes
 
