@@ -1,5 +1,15 @@
 # Release notes
 
+## 4.5.0
+
+### Features
+
+- .NET 11 support, with EF Core 11. .NET 10 with EF Core 10 stays supported.
+
+### Changes
+
+- Updated dependencies to their latest minor and patch versions, e.g. EF Core 10.0.16, `Azure.Messaging.ServiceBus` 7.21.0 and `RabbitMQ.Client` 7.3.0.
+
 ## 4.4.0
 
 ### Features

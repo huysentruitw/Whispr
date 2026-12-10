@@ -4,7 +4,7 @@
 
 ⚡A lightweight message bus implementation for Azure Service Bus with EF Core outbox.
 
-Supports .NET 10 with EF Core 10.
+Supports .NET 10 with EF Core 10 and .NET 11 with EF Core 11.
 
 See the [release notes](RELEASE_NOTES.md) for changes and upgrade instructions.
 
